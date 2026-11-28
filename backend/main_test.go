@@ -5,6 +5,8 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -277,5 +279,102 @@ func TestEndToEnd(t *testing.T) {
 	// Delete again should 404.
 	if status, _ := do(t, s, http.MethodDelete, "/api/blogs/"+id, "", admin); status != http.StatusNotFound {
 		t.Fatalf("double delete: got %d, want 404", status)
+	}
+}
+
+// TestPagination verifies cursor-based pagination on GET /api/blogs.
+func TestPagination(t *testing.T) {
+	db, err := store.Open(t.TempDir() + "/test.db")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	s := &Server{cfg: Config{JWTSecret: testSecret, AdminEmail: "admin@example.com"}, db: db}
+
+	// Sign up and log in as admin.
+	body := `{"name":"Admin","email":"admin@example.com","password":"password123"}`
+	if status, _ := do(t, s, http.MethodPost, "/api/signup", body, ""); status != http.StatusCreated {
+		t.Fatalf("signup: got %d", status)
+	}
+	status, out := do(t, s, http.MethodPost, "/api/login", `{"email":"admin@example.com","password":"password123"}`, "")
+	if status != http.StatusOK {
+		t.Fatalf("login: got %d", status)
+	}
+	admin := out["token"].(string)
+
+	// Create 5 posts with small time gaps.
+	for i := 0; i < 5; i++ {
+		title := "Post " + strconv.Itoa(i)
+		if status, _ := do(t, s, http.MethodPost, "/api/blogs", `{"title":"`+title+`","body":"body"}`, admin); status != http.StatusCreated {
+			t.Fatalf("create %d: got %d", i, status)
+		}
+		time.Sleep(50 * time.Millisecond) // ensure distinct timestamps
+	}
+
+	// Fetch with limit=2: should get 2 posts and a next_cursor.
+	status, page1 := do(t, s, http.MethodGet, "/api/blogs?limit=2", "", "")
+	if status != http.StatusOK {
+		t.Fatalf("page 1: got %d", status)
+	}
+	data1 := page1["data"].([]any)
+	if len(data1) != 2 {
+		t.Fatalf("page 1: got %d posts, want 2", len(data1))
+	}
+	cursor1, ok := page1["next_cursor"].(string)
+	if !ok || cursor1 == "" {
+		t.Fatal("page 1: expected next_cursor")
+	}
+
+	// Fetch page 2.
+	status, page2 := do(t, s, http.MethodGet, "/api/blogs?limit=2&cursor="+url.QueryEscape(cursor1), "", "")
+	if status != http.StatusOK {
+		t.Fatalf("page 2: got %d", status)
+	}
+	data2 := page2["data"].([]any)
+	if len(data2) != 2 {
+		t.Fatalf("page 2: got %d posts, want 2", len(data2))
+	}
+	cursor2, ok := page2["next_cursor"].(string)
+	if !ok || cursor2 == "" {
+		t.Fatal("page 2: expected next_cursor")
+	}
+
+	// Fetch page 3: should get 1 post and no next_cursor.
+	status, page3 := do(t, s, http.MethodGet, "/api/blogs?limit=2&cursor="+url.QueryEscape(cursor2), "", "")
+	if status != http.StatusOK {
+		t.Fatalf("page 3: got %d", status)
+	}
+	data3 := page3["data"].([]any)
+	if len(data3) != 1 {
+		t.Fatalf("page 3: got %d posts, want 1", len(data3))
+	}
+	if _, ok := page3["next_cursor"]; ok {
+		t.Fatal("page 3: should not have next_cursor")
+	}
+
+	// Fetch all without limit: default should return all 5 (< defaultPageLimit).
+	status, all := do(t, s, http.MethodGet, "/api/blogs", "", "")
+	if status != http.StatusOK {
+		t.Fatalf("all: got %d", status)
+	}
+	dataAll := all["data"].([]any)
+	if len(dataAll) != 5 {
+		t.Fatalf("all: got %d posts, want 5", len(dataAll))
+	}
+
+	// Ensure no duplicate IDs across pages.
+	seen := map[string]bool{}
+	for _, pages := range [][]any{data1, data2, data3} {
+		for _, item := range pages {
+			post := item.(map[string]any)
+			pid := post["id"].(string)
+			if seen[pid] {
+				t.Fatalf("duplicate post %s across pages", pid)
+			}
+			seen[pid] = true
+		}
+	}
+	if len(seen) != 5 {
+		t.Fatalf("got %d unique posts across pages, want 5", len(seen))
 	}
 }

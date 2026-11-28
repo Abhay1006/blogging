@@ -7,6 +7,7 @@ import (
 	"errors"
 	"log"
 	"net/mail"
+	"strconv"
 	"strings"
 	"time"
 	"unicode/utf8"
@@ -26,6 +27,9 @@ const (
 	maxTitleLen    = 200
 	maxBodyLen     = 200_000
 	maxCommentLen  = 5_000
+
+	defaultPageLimit = 10
+	maxPageLimit     = 100
 )
 
 type Server struct {
@@ -161,9 +165,13 @@ func isValidEmail(email string) bool {
 
 // queryBlogs loads blogs matching where (with args) and attaches their
 // reactions, using one query for the blogs and one for all their reactions.
-func (s *Server) queryBlogs(ctx context.Context, where string, args ...any) ([]Blog, error) {
-	rows, err := s.db.QueryContext(ctx,
-		"SELECT id, title, body, author, created_at FROM blogs "+where+" ORDER BY created_at DESC", args...)
+// The suffix is appended after ORDER BY created_at DESC (use it for LIMIT).
+func (s *Server) queryBlogs(ctx context.Context, where string, suffix string, args ...any) ([]Blog, error) {
+	q := "SELECT id, title, body, author, created_at FROM blogs " + where + " ORDER BY created_at DESC"
+	if suffix != "" {
+		q += " " + suffix
+	}
+	rows, err := s.db.QueryContext(ctx, q, args...)
 	if err != nil {
 		return nil, err
 	}
@@ -217,7 +225,7 @@ func (s *Server) queryBlogs(ctx context.Context, where string, args ...any) ([]B
 
 // findBlog loads one blog, returning sql.ErrNoRows when it does not exist.
 func (s *Server) findBlog(ctx context.Context, id string) (Blog, error) {
-	blogs, err := s.queryBlogs(ctx, "WHERE id = ?", id)
+	blogs, err := s.queryBlogs(ctx, "WHERE id = ?", "", id)
 	if err != nil {
 		return Blog{}, err
 	}
@@ -227,13 +235,44 @@ func (s *Server) findBlog(ctx context.Context, id string) (Blog, error) {
 	return blogs[0], nil
 }
 
+// PaginatedResponse wraps a page of blogs with a cursor for the next page.
+type PaginatedResponse struct {
+	Data       []BlogResponse `json:"data"`
+	NextCursor string         `json:"next_cursor,omitempty"`
+}
+
 func (s *Server) listBlogs(c *fiber.Ctx) error {
+	limit := defaultPageLimit
+	if l := c.Query("limit"); l != "" {
+		if n, err := strconv.Atoi(l); err == nil && n > 0 {
+			limit = n
+		}
+	}
+	if limit > maxPageLimit {
+		limit = maxPageLimit
+	}
+
+	cursor := c.Query("cursor") // RFC3339Nano timestamp
+
 	ctx, cancel := s.dbCtx(c)
 	defer cancel()
 
-	blogs, err := s.queryBlogs(ctx, "")
+	var blogs []Blog
+	var err error
+	// Fetch one extra row to know whether there's a next page.
+	if cursor != "" {
+		blogs, err = s.queryBlogs(ctx, "WHERE created_at < ?", "LIMIT ?", cursor, limit+1)
+	} else {
+		blogs, err = s.queryBlogs(ctx, "", "LIMIT ?", limit+1)
+	}
 	if err != nil {
 		return internalError(c, "find blogs", err)
+	}
+
+	var nextCursor string
+	if len(blogs) > limit {
+		blogs = blogs[:limit]
+		nextCursor = blogs[limit-1].CreatedAt.Format(store.TimeFormat)
 	}
 
 	viewer := viewerID(c)
@@ -241,7 +280,7 @@ func (s *Server) listBlogs(c *fiber.Ctx) error {
 	for _, b := range blogs {
 		resp = append(resp, toBlogResponse(b, viewer))
 	}
-	return c.JSON(resp)
+	return c.JSON(PaginatedResponse{Data: resp, NextCursor: nextCursor})
 }
 
 func (s *Server) getBlog(c *fiber.Ctx) error {
