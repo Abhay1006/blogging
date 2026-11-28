@@ -1,10 +1,13 @@
 import { useState } from 'react';
-import { useParams } from 'react-router-dom';
-import { Avatar, Box, Button, Paper, Stack, TextField, Typography } from '@mui/material';
-import { Edit as EditIcon, ThumbDown, ThumbUp } from '@mui/icons-material';
+import { useNavigate, useParams } from 'react-router-dom';
+import {
+  Avatar, Box, Button, Dialog, DialogActions, DialogContent,
+  DialogContentText, DialogTitle, Paper, Stack, TextField, Typography,
+} from '@mui/material';
+import { Delete as DeleteIcon, Edit as EditIcon, ThumbDown, ThumbUp } from '@mui/icons-material';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { Form, Formik } from 'formik';
-import { fetchBlog, fetchComments, postComment, updateBlog, vote, type BlogInput } from '../api/endpoints';
+import { deleteBlog, fetchBlog, fetchComments, postComment, updateBlog, vote, type BlogInput } from '../api/endpoints';
 import { isNotFound } from '../api/client';
 import { useAuth } from '../auth/AuthContext';
 import { useNotify, useNotifyError } from '../notifications/NotificationContext';
@@ -18,10 +21,12 @@ const MAX_COMMENT_LENGTH = 5000;
 const PostDetail = () => {
   const { id = '' } = useParams();
   const queryClient = useQueryClient();
+  const navigate = useNavigate();
   const { user, isAdmin } = useAuth();
   const notify = useNotify();
   const notifyError = useNotifyError();
   const [isEditing, setIsEditing] = useState(false);
+  const [deleteOpen, setDeleteOpen] = useState(false);
 
   const blogQuery = useQuery({ queryKey: ['blog', id], queryFn: () => fetchBlog(id) });
   const commentsQuery = useQuery({ queryKey: ['comments', id], queryFn: () => fetchComments(id) });
@@ -51,6 +56,19 @@ const PostDetail = () => {
       notify('Post updated.', 'success');
     },
     onError: (error) => notifyError(error, 'Failed to save changes.'),
+  });
+
+  const deleteMutation = useMutation({
+    mutationFn: () => deleteBlog(id),
+    onSuccess: () => {
+      queryClient.invalidateQueries({ queryKey: ['blogs'] });
+      notify('Post deleted.', 'success');
+      navigate('/');
+    },
+    onError: (error) => {
+      setDeleteOpen(false);
+      notifyError(error, 'Failed to delete post.');
+    },
   });
 
   if (blogQuery.isLoading) return <Typography sx={{ mt: 4 }}>Loading...</Typography>;
@@ -83,9 +101,14 @@ const PostDetail = () => {
       <Box sx={{ display: 'flex', justifyContent: 'space-between', alignItems: 'flex-start', mb: 1 }}>
         <Typography variant="h1">{blog.title}</Typography>
         {isAdmin && (
-          <Button variant="outlined" startIcon={<EditIcon />} onClick={() => setIsEditing(true)}>
-            Edit
-          </Button>
+          <Stack direction="row" spacing={1}>
+            <Button variant="outlined" startIcon={<EditIcon />} onClick={() => setIsEditing(true)}>
+              Edit
+            </Button>
+            <Button variant="outlined" color="error" startIcon={<DeleteIcon />} onClick={() => setDeleteOpen(true)}>
+              Delete
+            </Button>
+          </Stack>
         )}
       </Box>
       <Typography variant="subtitle2" sx={{ mb: 4, fontSize: '1rem' }}>
@@ -173,6 +196,26 @@ const PostDetail = () => {
           </Box>
         ))}
       </Stack>
+
+      <Dialog open={deleteOpen} onClose={() => setDeleteOpen(false)}>
+        <DialogTitle>Delete Post</DialogTitle>
+        <DialogContent>
+          <DialogContentText>
+            Are you sure you want to delete &ldquo;{blog.title}&rdquo;? This action cannot be undone.
+          </DialogContentText>
+        </DialogContent>
+        <DialogActions>
+          <Button onClick={() => setDeleteOpen(false)} disabled={deleteMutation.isPending}>Cancel</Button>
+          <Button
+            color="error"
+            variant="contained"
+            onClick={() => deleteMutation.mutate()}
+            disabled={deleteMutation.isPending}
+          >
+            {deleteMutation.isPending ? 'Deleting...' : 'Delete'}
+          </Button>
+        </DialogActions>
+      </Dialog>
     </Box>
   );
 };

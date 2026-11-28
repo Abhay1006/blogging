@@ -50,6 +50,7 @@ func newApp(s *Server) *fiber.App {
 	api.Get("/blogs/:id", s.optionalAuth, s.getBlog)
 	api.Post("/blogs", s.authRequired, adminOnly, s.createBlog)
 	api.Put("/blogs/:id", s.authRequired, adminOnly, s.updateBlog)
+	api.Delete("/blogs/:id", s.authRequired, adminOnly, s.deleteBlog)
 
 	api.Post("/blogs/:id/like", s.authRequired, s.like)
 	api.Post("/blogs/:id/dislike", s.authRequired, s.dislike)
