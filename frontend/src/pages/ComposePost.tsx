@@ -17,7 +17,13 @@ const ComposePost = () => {
     mutationFn: createBlog,
     onSuccess: (blog) => {
       queryClient.invalidateQueries({ queryKey: ['blogs'] });
-      notify('Story published.', 'success');
+      if (blog.status === 'draft') {
+        notify('Draft saved.', 'success');
+      } else if (blog.publish_at && new Date(blog.publish_at) > new Date()) {
+        notify('Story scheduled.', 'success');
+      } else {
+        notify('Story published.', 'success');
+      }
       navigate(`/post/${blog.id}`);
     },
     onError: (error) => notifyError(error, 'Failed to publish the story.'),
@@ -33,7 +39,7 @@ const ComposePost = () => {
       <Paper sx={{ p: 4 }}>
         <PostForm
           variant="compose"
-          initialValues={{ title: '', body: '' }}
+          initialValues={{ title: '', body: '', status: 'published', publish_at: '' }}
           submitLabel="Publish"
           isPending={mutation.isPending}
           onSubmit={(values) => mutation.mutate(values)}

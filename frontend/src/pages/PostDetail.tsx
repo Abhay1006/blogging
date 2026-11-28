@@ -13,6 +13,7 @@ import { useAuth } from '../auth/AuthContext';
 import { useNotify, useNotifyError } from '../notifications/NotificationContext';
 import BlogRenderer from '../components/BlogRenderer';
 import PostForm from '../components/PostForm';
+import PostStatusChip from '../components/PostStatusChip';
 import NotFound from './NotFound';
 import type { Blog } from '../types';
 
@@ -86,7 +87,12 @@ const PostDetail = () => {
         <Typography variant="h1" sx={{ mb: 4 }}>Edit Post</Typography>
         <PostForm
           variant="edit"
-          initialValues={{ title: blog.title, body: blog.body }}
+          initialValues={{
+            title: blog.title,
+            body: blog.body,
+            status: blog.status,
+            publish_at: blog.publish_at ?? '',
+          }}
           submitLabel="Save Changes"
           isPending={editMutation.isPending}
           onSubmit={(values) => editMutation.mutate(values)}
@@ -99,7 +105,10 @@ const PostDetail = () => {
   return (
     <Box component="article" sx={{ mt: 4 }}>
       <Box sx={{ display: 'flex', justifyContent: 'space-between', alignItems: 'flex-start', mb: 1 }}>
-        <Typography variant="h1">{blog.title}</Typography>
+        <Stack direction="row" spacing={1.5} sx={{ alignItems: 'center', flexWrap: 'wrap' }}>
+          <Typography variant="h1">{blog.title}</Typography>
+          <PostStatusChip blog={blog} />
+        </Stack>
         {isAdmin && (
           <Stack direction="row" spacing={1}>
             <Button variant="outlined" startIcon={<EditIcon />} onClick={() => setIsEditing(true)}>

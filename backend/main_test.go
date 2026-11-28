@@ -136,6 +136,9 @@ func TestInvalidInputIsRejected(t *testing.T) {
 		{"update bad id", http.MethodPut, "/api/blogs/garbage", `{"title":"t"}`, admin},
 		{"update nothing", http.MethodPut, "/api/blogs/" + id, `{}`, admin},
 		{"update empty title", http.MethodPut, "/api/blogs/" + id, `{"title":"  "}`, admin},
+		{"create invalid status", http.MethodPost, "/api/blogs", `{"title":"t","body":"b","status":"archived"}`, admin},
+		{"create invalid publish_at", http.MethodPost, "/api/blogs", `{"title":"t","body":"b","publish_at":"not-a-date"}`, admin},
+		{"update invalid status", http.MethodPut, "/api/blogs/" + id, `{"status":"archived"}`, admin},
 		{"create missing body", http.MethodPost, "/api/blogs", `{"title":"t"}`, admin},
 		{"signup empty email", http.MethodPost, "/api/signup", `{"name":"a","email":"","password":"password123"}`, ""},
 		{"signup bad email", http.MethodPost, "/api/signup", `{"name":"a","email":"nope","password":"password123"}`, ""},
@@ -376,5 +379,102 @@ func TestPagination(t *testing.T) {
 	}
 	if len(seen) != 5 {
 		t.Fatalf("got %d unique posts across pages, want 5", len(seen))
+	}
+}
+
+// TestDraftAndScheduledPosts verifies draft and scheduled post visibility and updates.
+func TestDraftAndScheduledPosts(t *testing.T) {
+	db, err := store.Open(t.TempDir() + "/test.db")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	s := &Server{cfg: Config{JWTSecret: testSecret, AdminEmail: "admin@example.com"}, db: db}
+
+	for _, email := range []string{"admin@example.com", "reader@example.com"} {
+		body := `{"name":"N","email":"` + email + `","password":"password123"}`
+		if status, _ := do(t, s, http.MethodPost, "/api/signup", body, ""); status != http.StatusCreated {
+			t.Fatalf("signup %s: got %d", email, status)
+		}
+	}
+	login := func(email string) string {
+		status, out := do(t, s, http.MethodPost, "/api/login", `{"email":"`+email+`","password":"password123"}`, "")
+		if status != http.StatusOK {
+			t.Fatalf("login %s: got %d", email, status)
+		}
+		return out["token"].(string)
+	}
+	admin, reader := login("admin@example.com"), login("reader@example.com")
+
+	// Create a draft, a future-scheduled post, and an immediately published post.
+	status, draft := do(t, s, http.MethodPost, "/api/blogs", `{"title":"Draft","body":"WIP","status":"draft"}`, admin)
+	if status != http.StatusCreated || draft["status"] != "draft" {
+		t.Fatalf("create draft: got %d %v", status, draft)
+	}
+	draftID := draft["id"].(string)
+
+	future := time.Now().UTC().Add(time.Hour).Format(time.RFC3339)
+	status, sched := do(t, s, http.MethodPost, "/api/blogs", `{"title":"Scheduled","body":"Later","status":"published","publish_at":"`+future+`"}`, admin)
+	if status != http.StatusCreated || sched["status"] != "published" || sched["publish_at"] == nil {
+		t.Fatalf("create scheduled: got %d %v", status, sched)
+	}
+	schedID := sched["id"].(string)
+
+	status, pub := do(t, s, http.MethodPost, "/api/blogs", `{"title":"Live","body":"Now"}`, admin)
+	if status != http.StatusCreated || pub["status"] != "published" {
+		t.Fatalf("create live: got %d %v", status, pub)
+	}
+	pubID := pub["id"].(string)
+
+	// Anonymous & reader list only sees the live post; admin sees all 3.
+	for name, tok := range map[string]string{"anon": "", "reader": reader} {
+		status, list := do(t, s, http.MethodGet, "/api/blogs", "", tok)
+		if status != http.StatusOK {
+			t.Fatalf("%s list: got %d", name, status)
+		}
+		items := list["data"].([]any)
+		if len(items) != 1 || items[0].(map[string]any)["id"] != pubID {
+			t.Fatalf("%s list: got %v, want only %s", name, items, pubID)
+		}
+	}
+	status, adminList := do(t, s, http.MethodGet, "/api/blogs", "", admin)
+	if status != http.StatusOK || len(adminList["data"].([]any)) != 3 {
+		t.Fatalf("admin list: got %d %v, want 3 posts", status, adminList)
+	}
+
+	// Non-admins get 404 on draft & scheduled post detail, votes, and comments.
+	for _, hiddenID := range []string{draftID, schedID} {
+		if st, _ := do(t, s, http.MethodGet, "/api/blogs/"+hiddenID, "", ""); st != http.StatusNotFound {
+			t.Fatalf("anon get %s: got %d, want 404", hiddenID, st)
+		}
+		if st, _ := do(t, s, http.MethodGet, "/api/blogs/"+hiddenID, "", reader); st != http.StatusNotFound {
+			t.Fatalf("reader get %s: got %d, want 404", hiddenID, st)
+		}
+		if st, _ := do(t, s, http.MethodPost, "/api/blogs/"+hiddenID+"/like", "", reader); st != http.StatusNotFound {
+			t.Fatalf("reader like %s: got %d, want 404", hiddenID, st)
+		}
+		if st, _ := do(t, s, http.MethodGet, "/api/blogs/"+hiddenID+"/comments", "", reader); st != http.StatusNotFound {
+			t.Fatalf("reader comments %s: got %d, want 404", hiddenID, st)
+		}
+		if st, _ := do(t, s, http.MethodPost, "/api/blogs/"+hiddenID+"/comments", `{"content":"hi"}`, reader); st != http.StatusNotFound {
+			t.Fatalf("reader post comment %s: got %d, want 404", hiddenID, st)
+		}
+		if st, _ := do(t, s, http.MethodGet, "/api/blogs/"+hiddenID, "", admin); st != http.StatusOK {
+			t.Fatalf("admin get %s: got %d, want 200", hiddenID, st)
+		}
+	}
+
+	// Publish the draft and clear publish_at on the scheduled post.
+	if st, out := do(t, s, http.MethodPut, "/api/blogs/"+draftID, `{"status":"published"}`, admin); st != http.StatusOK || out["status"] != "published" {
+		t.Fatalf("publish draft: got %d %v", st, out)
+	}
+	if st, out := do(t, s, http.MethodPut, "/api/blogs/"+schedID, `{"publish_at":""}`, admin); st != http.StatusOK || out["publish_at"] != nil {
+		t.Fatalf("unschedule post: got %d %v", st, out)
+	}
+
+	// Now reader sees all 3 posts.
+	status, readerList := do(t, s, http.MethodGet, "/api/blogs", "", reader)
+	if status != http.StatusOK || len(readerList["data"].([]any)) != 3 {
+		t.Fatalf("reader list after publish: got %d %v, want 3", status, readerList)
 	}
 }

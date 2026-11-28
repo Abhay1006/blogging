@@ -28,6 +28,9 @@ const (
 	maxBodyLen     = 200_000
 	maxCommentLen  = 5_000
 
+	statusDraft     = "draft"
+	statusPublished = "published"
+
 	defaultPageLimit = 10
 	maxPageLimit     = 100
 )
@@ -167,7 +170,7 @@ func isValidEmail(email string) bool {
 // reactions, using one query for the blogs and one for all their reactions.
 // The suffix is appended after ORDER BY created_at DESC (use it for LIMIT).
 func (s *Server) queryBlogs(ctx context.Context, where string, suffix string, args ...any) ([]Blog, error) {
-	q := "SELECT id, title, body, author, created_at FROM blogs " + where + " ORDER BY created_at DESC"
+	q := "SELECT id, title, body, author, status, publish_at, created_at FROM blogs " + where + " ORDER BY created_at DESC"
 	if suffix != "" {
 		q += " " + suffix
 	}
@@ -181,9 +184,14 @@ func (s *Server) queryBlogs(ctx context.Context, where string, suffix string, ar
 	index := map[string]int{}
 	for rows.Next() {
 		var b Blog
+		var publishAt sql.NullString
 		var created string
-		if err := rows.Scan(&b.ID, &b.Title, &b.Body, &b.Author, &created); err != nil {
+		if err := rows.Scan(&b.ID, &b.Title, &b.Body, &b.Author, &b.Status, &publishAt, &created); err != nil {
 			return nil, err
+		}
+		if publishAt.Valid && publishAt.String != "" {
+			t := store.ParseTime(publishAt.String)
+			b.PublishAt = &t
 		}
 		b.CreatedAt = store.ParseTime(created)
 		index[b.ID] = len(blogs)
@@ -235,6 +243,36 @@ func (s *Server) findBlog(ctx context.Context, id string) (Blog, error) {
 	return blogs[0], nil
 }
 
+func isPubliclyVisible(status string, publishAt *time.Time, now time.Time) bool {
+	return status == statusPublished && (publishAt == nil || !publishAt.After(now))
+}
+
+type rowQuerier interface {
+	QueryRowContext(context.Context, string, ...any) *sql.Row
+}
+
+// blogVisible reports whether id exists and is visible to the caller.
+func blogVisible(ctx context.Context, q rowQuerier, id string, admin bool) (bool, error) {
+	var status string
+	var publishAt sql.NullString
+	err := q.QueryRowContext(ctx, "SELECT status, publish_at FROM blogs WHERE id = ?", id).Scan(&status, &publishAt)
+	if errors.Is(err, sql.ErrNoRows) {
+		return false, nil
+	}
+	if err != nil {
+		return false, err
+	}
+	if admin {
+		return true, nil
+	}
+	var pt *time.Time
+	if publishAt.Valid && publishAt.String != "" {
+		t := store.ParseTime(publishAt.String)
+		pt = &t
+	}
+	return isPubliclyVisible(status, pt, time.Now().UTC()), nil
+}
+
 // PaginatedResponse wraps a page of blogs with a cursor for the next page.
 type PaginatedResponse struct {
 	Data       []BlogResponse `json:"data"`
@@ -257,14 +295,24 @@ func (s *Server) listBlogs(c *fiber.Ctx) error {
 	ctx, cancel := s.dbCtx(c)
 	defer cancel()
 
-	var blogs []Blog
-	var err error
-	// Fetch one extra row to know whether there's a next page.
-	if cursor != "" {
-		blogs, err = s.queryBlogs(ctx, "WHERE created_at < ?", "LIMIT ?", cursor, limit+1)
-	} else {
-		blogs, err = s.queryBlogs(ctx, "", "LIMIT ?", limit+1)
+	var clauses []string
+	var args []any
+	if !isAdminCaller(c) {
+		clauses = append(clauses, "status = ? AND (publish_at IS NULL OR publish_at = '' OR publish_at <= ?)")
+		args = append(args, statusPublished, time.Now().UTC().Format(store.TimeFormat))
 	}
+	if cursor != "" {
+		clauses = append(clauses, "created_at < ?")
+		args = append(args, cursor)
+	}
+	where := ""
+	if len(clauses) > 0 {
+		where = "WHERE " + strings.Join(clauses, " AND ")
+	}
+	args = append(args, limit+1)
+
+	// Fetch one extra row to know whether there's a next page.
+	blogs, err := s.queryBlogs(ctx, where, "LIMIT ?", args...)
 	if err != nil {
 		return internalError(c, "find blogs", err)
 	}
@@ -293,7 +341,7 @@ func (s *Server) getBlog(c *fiber.Ctx) error {
 	defer cancel()
 
 	blog, err := s.findBlog(ctx, id)
-	if errors.Is(err, sql.ErrNoRows) {
+	if errors.Is(err, sql.ErrNoRows) || (err == nil && !isAdminCaller(c) && !isPubliclyVisible(blog.Status, blog.PublishAt, time.Now().UTC())) {
 		return fail(c, fiber.StatusNotFound, "Blog not found")
 	}
 	if err != nil {
@@ -303,33 +351,60 @@ func (s *Server) getBlog(c *fiber.Ctx) error {
 }
 
 type blogInput struct {
-	Title *string `json:"title"`
-	Body  *string `json:"body"`
+	Title     *string `json:"title"`
+	Body      *string `json:"body"`
+	Status    *string `json:"status"`
+	PublishAt *string `json:"publish_at"`
 }
 
-// validate trims the provided fields and checks them. When partial is false both
-// fields are required.
-func (in *blogInput) validate(partial bool) string {
-	if in.Title == nil && in.Body == nil {
-		return "Title or body is required"
+// validate trims the provided fields and checks them. When partial is false
+// title and body are required.
+func (in *blogInput) validate(partial bool) (string, *time.Time) {
+	if in.Title == nil && in.Body == nil && in.Status == nil && in.PublishAt == nil {
+		return "Title or body is required", nil
 	}
 	if in.Title != nil {
 		t := strings.TrimSpace(*in.Title)
 		in.Title = &t
 		if t == "" || utf8.RuneCountInString(t) > maxTitleLen {
-			return "Title is required (max 200 characters)"
+			return "Title is required (max 200 characters)", nil
 		}
 	} else if !partial {
-		return "Title is required"
+		return "Title is required", nil
 	}
 	if in.Body != nil {
 		if strings.TrimSpace(*in.Body) == "" || len(*in.Body) > maxBodyLen {
-			return "Body is required"
+			return "Body is required", nil
 		}
 	} else if !partial {
-		return "Body is required"
+		return "Body is required", nil
 	}
-	return ""
+	if in.Status != nil {
+		st := strings.TrimSpace(*in.Status)
+		in.Status = &st
+		if st != statusDraft && st != statusPublished {
+			return "Status must be 'draft' or 'published'", nil
+		}
+	}
+	var parsedPublishAt *time.Time
+	if in.PublishAt != nil {
+		raw := strings.TrimSpace(*in.PublishAt)
+		in.PublishAt = &raw
+		if raw != "" {
+			t, err := time.Parse(time.RFC3339Nano, raw)
+			if err != nil {
+				t, err = time.Parse(time.RFC3339, raw)
+			}
+			if err != nil {
+				return "Invalid publish_at timestamp (use RFC3339)", nil
+			}
+			utc := t.UTC()
+			parsedPublishAt = &utc
+			formatted := utc.Format(store.TimeFormat)
+			in.PublishAt = &formatted
+		}
+	}
+	return "", parsedPublishAt
 }
 
 func (s *Server) createBlog(c *fiber.Ctx) error {
@@ -337,8 +412,14 @@ func (s *Server) createBlog(c *fiber.Ctx) error {
 	if err := c.BodyParser(&in); err != nil {
 		return fail(c, fiber.StatusBadRequest, "Invalid request")
 	}
-	if msg := in.validate(false); msg != "" {
+	msg, parsedPublishAt := in.validate(false)
+	if msg != "" {
 		return fail(c, fiber.StatusBadRequest, msg)
+	}
+
+	status := statusPublished
+	if in.Status != nil {
+		status = *in.Status
 	}
 
 	user, _ := currentUser(c)
@@ -347,15 +428,22 @@ func (s *Server) createBlog(c *fiber.Ctx) error {
 		Title:     *in.Title,
 		Body:      *in.Body,
 		Author:    user.Name,
+		Status:    status,
+		PublishAt: parsedPublishAt,
 		CreatedAt: time.Now().UTC(),
+	}
+
+	var publishAtArg any
+	if parsedPublishAt != nil {
+		publishAtArg = parsedPublishAt.Format(store.TimeFormat)
 	}
 
 	ctx, cancel := s.dbCtx(c)
 	defer cancel()
 
 	_, err := s.db.ExecContext(ctx,
-		"INSERT INTO blogs (id, title, body, author, created_at) VALUES (?, ?, ?, ?, ?)",
-		blog.ID, blog.Title, blog.Body, blog.Author, blog.CreatedAt.Format(store.TimeFormat),
+		"INSERT INTO blogs (id, title, body, author, status, publish_at, created_at) VALUES (?, ?, ?, ?, ?, ?, ?)",
+		blog.ID, blog.Title, blog.Body, blog.Author, blog.Status, publishAtArg, blog.CreatedAt.Format(store.TimeFormat),
 	)
 	if err != nil {
 		return internalError(c, "insert blog", err)
@@ -372,7 +460,7 @@ func (s *Server) updateBlog(c *fiber.Ctx) error {
 	if err := c.BodyParser(&in); err != nil {
 		return fail(c, fiber.StatusBadRequest, "Invalid request")
 	}
-	if msg := in.validate(true); msg != "" {
+	if msg, _ := in.validate(true); msg != "" {
 		return fail(c, fiber.StatusBadRequest, msg)
 	}
 
@@ -380,9 +468,15 @@ func (s *Server) updateBlog(c *fiber.Ctx) error {
 	defer cancel()
 
 	// COALESCE keeps a column unchanged when its field was not sent.
+	// When publish_at is sent as "", NULLIF clears the scheduled time.
 	res, err := s.db.ExecContext(ctx,
-		"UPDATE blogs SET title = COALESCE(?, title), body = COALESCE(?, body) WHERE id = ?",
-		in.Title, in.Body, id,
+		`UPDATE blogs
+		 SET title = COALESCE(?, title),
+		     body = COALESCE(?, body),
+		     status = COALESCE(?, status),
+		     publish_at = CASE WHEN ? IS NULL THEN publish_at ELSE NULLIF(?, '') END
+		 WHERE id = ?`,
+		in.Title, in.Body, in.Status, in.PublishAt, in.PublishAt, id,
 	)
 	if err != nil {
 		return internalError(c, "update blog", err)
@@ -442,13 +536,12 @@ func (s *Server) toggleVote(c *fiber.Ctx, kind string) error {
 	}
 	defer tx.Rollback()
 
-	var found string
-	err = tx.QueryRowContext(ctx, "SELECT id FROM blogs WHERE id = ?", blogID).Scan(&found)
-	if errors.Is(err, sql.ErrNoRows) {
-		return fail(c, fiber.StatusNotFound, "Blog not found")
-	}
+	visible, err := blogVisible(ctx, tx, blogID, user.Role == roleAdmin)
 	if err != nil {
 		return internalError(c, "find blog", err)
+	}
+	if !visible {
+		return fail(c, fiber.StatusNotFound, "Blog not found")
 	}
 
 	res, err := tx.ExecContext(ctx,
@@ -486,6 +579,14 @@ func (s *Server) listComments(c *fiber.Ctx) error {
 
 	ctx, cancel := s.dbCtx(c)
 	defer cancel()
+
+	visible, err := blogVisible(ctx, s.db, blogID, isAdminCaller(c))
+	if err != nil {
+		return internalError(c, "find blog", err)
+	}
+	if !visible {
+		return fail(c, fiber.StatusNotFound, "Blog not found")
+	}
 
 	rows, err := s.db.QueryContext(ctx,
 		"SELECT id, blog_id, user_id, user_name, content, created_at FROM comments WHERE blog_id = ? ORDER BY created_at ASC",
@@ -532,13 +633,12 @@ func (s *Server) createComment(c *fiber.Ctx) error {
 	ctx, cancel := s.dbCtx(c)
 	defer cancel()
 
-	var found string
-	err := s.db.QueryRowContext(ctx, "SELECT id FROM blogs WHERE id = ?", blogID).Scan(&found)
-	if errors.Is(err, sql.ErrNoRows) {
-		return fail(c, fiber.StatusNotFound, "Blog not found")
-	}
+	visible, err := blogVisible(ctx, s.db, blogID, user.Role == roleAdmin)
 	if err != nil {
 		return internalError(c, "find blog", err)
+	}
+	if !visible {
+		return fail(c, fiber.StatusNotFound, "Blog not found")
 	}
 
 	comment := Comment{

@@ -10,6 +10,8 @@ export interface Blog {
   title: string;
   body: string;
   author: string;
+  status: 'draft' | 'published';
+  publish_at?: string;
   like_count: number;
   dislike_count: number;
   liked_by_me: boolean;
