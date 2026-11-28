@@ -359,6 +359,25 @@ func (s *Server) updateBlog(c *fiber.Ctx) error {
 	return c.JSON(toBlogResponse(blog, viewerID(c)))
 }
 
+func (s *Server) deleteBlog(c *fiber.Ctx) error {
+	id, ok := parseID(c)
+	if !ok {
+		return fail(c, fiber.StatusBadRequest, "Invalid blog id")
+	}
+
+	ctx, cancel := s.dbCtx(c)
+	defer cancel()
+
+	res, err := s.db.ExecContext(ctx, "DELETE FROM blogs WHERE id = ?", id)
+	if err != nil {
+		return internalError(c, "delete blog", err)
+	}
+	if n, _ := res.RowsAffected(); n == 0 {
+		return fail(c, fiber.StatusNotFound, "Blog not found")
+	}
+	return c.JSON(fiber.Map{"message": "Blog deleted"})
+}
+
 // --- Interactions ---
 
 func (s *Server) like(c *fiber.Ctx) error    { return s.toggleVote(c, "like") }

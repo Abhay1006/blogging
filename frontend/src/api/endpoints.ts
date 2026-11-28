@@ -23,6 +23,8 @@ export const createBlog = async (input: BlogInput) => (await api.post<Blog>('/bl
 
 export const updateBlog = async (id: string, input: BlogInput) => (await api.put<Blog>(`/blogs/${id}`, input)).data;
 
+export const deleteBlog = async (id: string) => { await api.delete(`/blogs/${id}`); };
+
 export const vote = async (id: string, type: 'like' | 'dislike') => (await api.post<Blog>(`/blogs/${id}/${type}`)).data;
 
 export const fetchComments = async (id: string) => (await api.get<Comment[]>(`/blogs/${id}/comments`)).data;

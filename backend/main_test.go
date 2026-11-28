@@ -110,6 +110,9 @@ func TestAdminOnly(t *testing.T) {
 	if status, _ := do(t, s, http.MethodPut, "/api/blogs/"+id, `{"title":"t"}`, userToken); status != http.StatusForbidden {
 		t.Fatalf("update: got %d, want 403", status)
 	}
+	if status, _ := do(t, s, http.MethodDelete, "/api/blogs/"+id, "", userToken); status != http.StatusForbidden {
+		t.Fatalf("delete: got %d, want 403", status)
+	}
 }
 
 func TestInvalidInputIsRejected(t *testing.T) {
@@ -122,6 +125,7 @@ func TestInvalidInputIsRejected(t *testing.T) {
 		name, method, path, body, token string
 	}{
 		{"get blog bad id", http.MethodGet, "/api/blogs/garbage", "", ""},
+		{"delete blog bad id", http.MethodDelete, "/api/blogs/garbage", "", admin},
 		{"list comments bad id", http.MethodGet, "/api/blogs/garbage/comments", "", ""},
 		{"like bad id", http.MethodPost, "/api/blogs/garbage/like", "", user},
 		{"dislike bad id", http.MethodPost, "/api/blogs/garbage/dislike", "", user},
@@ -260,5 +264,18 @@ func TestEndToEnd(t *testing.T) {
 	}
 	if status, _ := do(t, s, http.MethodGet, "/api/blogs/"+store.NewID(), "", ""); status != http.StatusNotFound {
 		t.Fatalf("missing blog: got %d, want 404", status)
+	}
+
+	// Delete the blog (admin only). Comments and reactions cascade.
+	if status, _ := do(t, s, http.MethodDelete, "/api/blogs/"+id, "", admin); status != http.StatusOK {
+		t.Fatalf("delete: got %d, want 200", status)
+	}
+	// Confirm it's gone.
+	if status, _ := do(t, s, http.MethodGet, "/api/blogs/"+id, "", ""); status != http.StatusNotFound {
+		t.Fatalf("get after delete: got %d, want 404", status)
+	}
+	// Delete again should 404.
+	if status, _ := do(t, s, http.MethodDelete, "/api/blogs/"+id, "", admin); status != http.StatusNotFound {
+		t.Fatalf("double delete: got %d, want 404", status)
 	}
 }
