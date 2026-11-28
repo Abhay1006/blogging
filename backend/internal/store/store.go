@@ -34,6 +34,8 @@ CREATE TABLE IF NOT EXISTS blogs (
 	title      TEXT NOT NULL,
 	body       TEXT NOT NULL,
 	author     TEXT NOT NULL,
+	status     TEXT NOT NULL DEFAULT 'published' CHECK (status IN ('draft', 'published')),
+	publish_at TEXT,
 	created_at TEXT NOT NULL
 );
 
@@ -85,7 +87,51 @@ func Open(path string) (*sql.DB, error) {
 		return nil, fmt.Errorf("applying schema: %w", err)
 	}
 
+	if err := migrateBlogsTable(conn); err != nil {
+		conn.Close()
+		return nil, fmt.Errorf("migrating blogs table: %w", err)
+	}
+
 	return conn, nil
+}
+
+// migrateBlogsTable adds columns introduced after the initial schema on
+// existing SQLite databases.
+func migrateBlogsTable(conn *sql.DB) error {
+	rows, err := conn.Query("PRAGMA table_info(blogs)")
+	if err != nil {
+		return err
+	}
+	defer rows.Close()
+
+	cols := map[string]bool{}
+	for rows.Next() {
+		var cid int
+		var name, ctype string
+		var notnull int
+		var dflt sql.NullString
+		var pk int
+		if err := rows.Scan(&cid, &name, &ctype, &notnull, &dflt, &pk); err != nil {
+			return err
+		}
+		cols[name] = true
+	}
+	if err := rows.Err(); err != nil {
+		return err
+	}
+
+	if !cols["status"] {
+		if _, err := conn.Exec("ALTER TABLE blogs ADD COLUMN status TEXT NOT NULL DEFAULT 'published' CHECK (status IN ('draft', 'published'))"); err != nil {
+			return err
+		}
+	}
+	if !cols["publish_at"] {
+		if _, err := conn.Exec("ALTER TABLE blogs ADD COLUMN publish_at TEXT"); err != nil {
+			return err
+		}
+	}
+	_, err = conn.Exec("CREATE INDEX IF NOT EXISTS idx_blogs_status_publish ON blogs(status, publish_at, created_at DESC)")
+	return err
 }
 
 // NewID mints a 24-character hex identifier with the same shape as the

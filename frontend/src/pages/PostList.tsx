@@ -3,9 +3,12 @@ import { Box, Button, CircularProgress, Paper, Stack, Typography } from '@mui/ma
 import { ThumbDown, ThumbUp } from '@mui/icons-material';
 import { useInfiniteQuery } from '@tanstack/react-query';
 import { fetchBlogs } from '../api/endpoints';
+import { useAuth } from '../auth/AuthContext';
+import PostStatusChip from '../components/PostStatusChip';
 import { stripMarkdown } from '../utils/stripMarkdown';
 
 const PostList = () => {
+  const { user } = useAuth();
   const {
     data,
     isLoading,
@@ -14,7 +17,7 @@ const PostList = () => {
     hasNextPage,
     isFetchingNextPage,
   } = useInfiniteQuery({
-    queryKey: ['blogs'],
+    queryKey: ['blogs', user?.role ?? 'anon'],
     queryFn: ({ pageParam }) => fetchBlogs({ pageParam }),
     initialPageParam: undefined as string | undefined,
     getNextPageParam: (lastPage) => lastPage.next_cursor || undefined,
@@ -45,7 +48,10 @@ const PostList = () => {
             },
           }}
         >
-          <Typography variant="h2" sx={{ mb: 1 }}>{blog.title}</Typography>
+          <Stack direction="row" spacing={1.5} sx={{ alignItems: 'center', flexWrap: 'wrap', mb: 1 }}>
+            <Typography variant="h2">{blog.title}</Typography>
+            <PostStatusChip blog={blog} />
+          </Stack>
           <Typography variant="subtitle2" color="text.secondary" sx={{ mb: 2 }}>
             {new Date(blog.created_at).toLocaleDateString()} — {blog.author}
           </Typography>

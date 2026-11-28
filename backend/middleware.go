@@ -110,6 +110,11 @@ func viewerID(c *fiber.Ctx) *string {
 	return nil
 }
 
+func isAdminCaller(c *fiber.Ctx) bool {
+	user, ok := currentUser(c)
+	return ok && user.Role == roleAdmin
+}
+
 // fail writes the API's standard error shape.
 func fail(c *fiber.Ctx, status int, message string) error {
 	return c.Status(status).JSON(fiber.Map{"error": message})

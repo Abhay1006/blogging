@@ -4,6 +4,8 @@ import type { Blog, Comment, LoginResponse, PaginatedBlogs } from '../types';
 export interface BlogInput {
   title: string;
   body: string;
+  status?: 'draft' | 'published';
+  publish_at?: string;
 }
 
 export interface Credentials {

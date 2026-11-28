@@ -55,7 +55,7 @@ func newApp(s *Server) *fiber.App {
 	api.Post("/blogs/:id/like", s.authRequired, s.like)
 	api.Post("/blogs/:id/dislike", s.authRequired, s.dislike)
 
-	api.Get("/blogs/:id/comments", s.listComments)
+	api.Get("/blogs/:id/comments", s.optionalAuth, s.listComments)
 	api.Post("/blogs/:id/comments", s.authRequired, s.createComment)
 
 	// Unknown API paths get a JSON 404 rather than the SPA shell.
