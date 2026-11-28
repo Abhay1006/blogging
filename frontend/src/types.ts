@@ -30,3 +30,8 @@ export interface LoginResponse {
   token: string;
   user: User;
 }
+
+export interface PaginatedBlogs {
+  data: Blog[];
+  next_cursor?: string;
+}

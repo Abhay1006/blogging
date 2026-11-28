@@ -1,16 +1,30 @@
 import { Link } from 'react-router-dom';
-import { Box, Paper, Stack, Typography } from '@mui/material';
+import { Box, Button, CircularProgress, Paper, Stack, Typography } from '@mui/material';
 import { ThumbDown, ThumbUp } from '@mui/icons-material';
-import { useQuery } from '@tanstack/react-query';
+import { useInfiniteQuery } from '@tanstack/react-query';
 import { fetchBlogs } from '../api/endpoints';
 import { stripMarkdown } from '../utils/stripMarkdown';
 
 const PostList = () => {
-  const { data: blogs, isLoading, isError } = useQuery({ queryKey: ['blogs'], queryFn: fetchBlogs });
+  const {
+    data,
+    isLoading,
+    isError,
+    fetchNextPage,
+    hasNextPage,
+    isFetchingNextPage,
+  } = useInfiniteQuery({
+    queryKey: ['blogs'],
+    queryFn: ({ pageParam }) => fetchBlogs({ pageParam }),
+    initialPageParam: undefined as string | undefined,
+    getNextPageParam: (lastPage) => lastPage.next_cursor || undefined,
+  });
 
   if (isLoading) return <Typography sx={{ mt: 4 }}>Loading...</Typography>;
   if (isError) return <Typography sx={{ mt: 4 }} color="error">Couldn't load stories. Please try again later.</Typography>;
-  if (!blogs?.length) return <Typography sx={{ mt: 4 }} color="text.secondary">No stories yet.</Typography>;
+
+  const blogs = data?.pages.flatMap((page) => page.data) ?? [];
+  if (!blogs.length) return <Typography sx={{ mt: 4 }} color="text.secondary">No stories yet.</Typography>;
 
   return (
     <Box sx={{ display: 'flex', flexDirection: 'column', gap: 4, mt: 2 }}>
@@ -59,6 +73,18 @@ const PostList = () => {
           </Stack>
         </Paper>
       ))}
+      {hasNextPage && (
+        <Box sx={{ display: 'flex', justifyContent: 'center', mt: 2, mb: 4 }}>
+          <Button
+            variant="outlined"
+            onClick={() => fetchNextPage()}
+            disabled={isFetchingNextPage}
+            startIcon={isFetchingNextPage ? <CircularProgress size={16} /> : undefined}
+          >
+            {isFetchingNextPage ? 'Loading...' : 'Load More'}
+          </Button>
+        </Box>
+      )}
     </Box>
   );
 };

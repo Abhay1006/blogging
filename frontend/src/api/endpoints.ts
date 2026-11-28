@@ -1,5 +1,5 @@
 import { api } from './client';
-import type { Blog, Comment, LoginResponse } from '../types';
+import type { Blog, Comment, LoginResponse, PaginatedBlogs } from '../types';
 
 export interface BlogInput {
   title: string;
@@ -15,7 +15,11 @@ export interface SignupInput extends Credentials {
   name: string;
 }
 
-export const fetchBlogs = async () => (await api.get<Blog[]>('/blogs')).data;
+export const fetchBlogs = async ({ pageParam }: { pageParam?: string } = {}) => {
+  const params: Record<string, string> = {};
+  if (pageParam) params.cursor = pageParam;
+  return (await api.get<PaginatedBlogs>('/blogs', { params })).data;
+};
 
 export const fetchBlog = async (id: string) => (await api.get<Blog>(`/blogs/${id}`)).data;
 
